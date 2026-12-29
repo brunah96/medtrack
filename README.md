@@ -4,6 +4,10 @@ A mobile app that helps patients take their medication on time, connecting them 
 
 Developed by a team of six for the Software Engineering course at FEUP, in 2026.
 
+![MedTrack screens](screenshots.png)
+
+*A patient's medication for the day, a doctor's view of a patient and a new prescription. The app is in Portuguese.*
+
 ## Features
 
 **Doctors**
