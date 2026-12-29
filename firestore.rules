@@ -1,0 +1,135 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      return isAuthenticated() && getUserData().role == role;
+    }
+
+    // ============ COLEÇÃO USERS ============
+    match /users/{userId} {
+      function patientUserData() {
+        return get(/databases/$(database)/documents/users/$(userId)).data;
+      }
+
+      function isPatientOwner() {
+        return isAuthenticated() && request.auth.uid == userId;
+      }
+
+      function isLinkedDoctor() {
+        return hasRole('Doctor') &&
+          request.auth.uid in patientUserData().get('linkedDoctors', []);
+      }
+
+      function isLinkedCaregiver() {
+        return hasRole('Caregiver') &&
+          request.auth.uid in patientUserData().get('caregiverIds', []);
+      }
+
+      function canAccessPatientPrescriptions() {
+        return isPatientOwner() || isLinkedDoctor() || isLinkedCaregiver();
+      }
+
+      function prescriptionUpdateKeys() {
+        return request.resource.data.diff(resource.data).affectedKeys();
+      }
+
+      allow read: if isAuthenticated();
+      allow update: if request.auth.uid == userId;
+      allow create: if request.auth.uid == userId;
+      allow delete: if request.auth.uid == userId;
+
+      match /prescriptions/{prescriptionId} {
+        allow read: if hasRole('Patient') && userId == request.auth.uid;
+        allow read: if hasRole('Caregiver') &&
+          request.auth.uid in patientUserData().get('caregiverIds', []);
+        allow read: if hasRole('Doctor') &&
+          request.auth.uid in patientUserData().get('linkedDoctors', []);
+
+        allow create: if hasRole('Doctor') &&
+          request.resource.data.doctorId == request.auth.uid;
+
+        allow update: if hasRole('Doctor') &&
+          resource.data.doctorId == request.auth.uid;
+
+        // Paciente confirma toma: app grava takenTimes (e eventualmente lastConfirmedAt)
+        allow update: if hasRole('Patient') && userId == request.auth.uid &&
+          (prescriptionUpdateKeys().hasOnly(['takenTimes']) ||
+           prescriptionUpdateKeys().hasOnly(['lastConfirmedAt']));
+
+        // Cuidador guarda foto do medicamento no catálogo
+        allow update: if hasRole('Caregiver') &&
+          request.auth.uid in patientUserData().get('caregiverIds', []) &&
+          prescriptionUpdateKeys().hasOnly(['photoBase64']);
+
+        allow delete: if hasRole('Doctor') &&
+          resource.data.doctorId == request.auth.uid;
+
+        match /intakeRecords/{intakeId} {
+          allow read: if (hasRole('Patient') && userId == request.auth.uid) ||
+            (hasRole('Caregiver') &&
+              request.auth.uid in patientUserData().get('caregiverIds', [])) ||
+            (hasRole('Doctor') &&
+              request.auth.uid in patientUserData().get('linkedDoctors', []));
+
+          allow create: if hasRole('Patient') && userId == request.auth.uid;
+        }
+      }
+    }
+
+    // ============ COLEÇÃO MEDICATION ALERTS ============
+    match /medicationAlerts/{alertId} {
+      allow read: if hasRole('Caregiver') &&
+        resource.data.caregiverId == request.auth.uid;
+      allow read: if hasRole('Patient') &&
+        resource.data.patientId == request.auth.uid;
+
+      allow create, update: if isAuthenticated();
+
+      allow delete: if false;
+    }
+
+    // ============ COLEÇÃO PATIENT LINK CODES ============
+    match /patientLinkCodes/{linkCode} {
+      allow read: if isAuthenticated();
+      allow create: if hasRole('Patient') &&
+        request.resource.data.patientId == request.auth.uid;
+      allow update: if isAuthenticated();
+      allow delete: if false;
+    }
+
+    // ============ COLEÇÃO SOS NOTIFICATIONS ============
+    match /sosNotifications/{docId} {
+      allow read: if hasRole('Patient') &&
+        resource.data.patientId == request.auth.uid;
+      allow read: if hasRole('Caregiver') &&
+        request.auth.uid in get(/databases/$(database)/documents/users/$(resource.data.patientId)).data.caregiverIds;
+
+      allow create, update: if false;
+    }
+
+    // ============ COLEÇÃO DAILY CONFIRMATIONS ============
+    match /dailyConfirmations/{confirmationId} {
+      allow read: if hasRole('Patient') &&
+        resource.data.patientId == request.auth.uid;
+      allow read: if hasRole('Caregiver') &&
+        request.auth.uid in get(/databases/$(database)/documents/users/$(resource.data.patientId)).data.caregiverIds;
+      allow read: if hasRole('Doctor') &&
+        request.auth.uid in get(/databases/$(database)/documents/users/$(resource.data.patientId)).data.linkedDoctors;
+
+      allow create, update: if hasRole('Patient') &&
+        request.resource.data.patientId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
